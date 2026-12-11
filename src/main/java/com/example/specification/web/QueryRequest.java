@@ -76,10 +76,19 @@ public class QueryRequest {
         return this;
     }
 
-    public <T> Specification<T> toSpecification() {
+    /**
+     * The parsed filter with field mappings applied. Use this when the filter
+     * feeds something other than a repository call, e.g. a
+     * {@code BucketedCountQuery}.
+     */
+    public FilterGroup toFilterGroup() {
         FilterGroup group = FilterExpressionParser.parse(filter);
         applyFieldMappings(group);
-        return new GenericSpecification<>(group);
+        return group;
+    }
+
+    public <T> Specification<T> toSpecification() {
+        return new GenericSpecification<>(toFilterGroup());
     }
 
     public Pageable toPageable() {

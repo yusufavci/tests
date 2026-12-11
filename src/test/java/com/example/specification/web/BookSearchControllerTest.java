@@ -170,4 +170,39 @@ class BookSearchControllerTest {
                 .andExpect(jsonPath("$.title").value("Invalid query"))
                 .andExpect(jsonPath("$.detail", containsString("genre")));
     }
+
+    @Test
+    void statisticsBucketsCountsPerGenre() throws Exception {
+        // The test clock is fixed at 2026-03-18 in Europe/Istanbul.
+        mockMvc.perform(get("/books/statistics").param("view", "YEAR"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.view").value("YEAR"))
+                .andExpect(jsonPath("$.buckets.length()").value(12))
+                .andExpect(jsonPath("$.buckets[0].label").value("1"))
+                .andExpect(jsonPath("$.buckets[0].counts.SCIENCE").value(1))
+                .andExpect(jsonPath("$.buckets[0].counts.FICTION").value(0))
+                .andExpect(jsonPath("$.buckets[2].counts.FICTION").value(2))
+                .andExpect(jsonPath("$.buckets[2].counts.HISTORY").value(1))
+                .andExpect(jsonPath("$.buckets[2].total").value(3))
+                .andExpect(jsonPath("$.total").value(4));
+    }
+
+    @Test
+    void statisticsApplyTheMappedClientFilter() throws Exception {
+        mockMvc.perform(get("/books/statistics")
+                        .param("filter", "authorCountry eq 'UK'"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.view").value("ALL_TIME"))
+                .andExpect(jsonPath("$.buckets.length()").value(1))
+                .andExpect(jsonPath("$.buckets[0].label").value("2026"))
+                .andExpect(jsonPath("$.buckets[0].counts.FICTION").value(2))
+                .andExpect(jsonPath("$.buckets[0].counts.SCIENCE").value(0))
+                .andExpect(jsonPath("$.total").value(2));
+    }
+
+    @Test
+    void statisticsRejectAnUnknownView() throws Exception {
+        mockMvc.perform(get("/books/statistics").param("view", "DECADE"))
+                .andExpect(status().isBadRequest());
+    }
 }
