@@ -5,9 +5,6 @@ import java.io.Serial;
 import jakarta.persistence.criteria.CriteriaBuilder;
 import jakarta.persistence.criteria.CriteriaQuery;
 import jakarta.persistence.criteria.Expression;
-import jakarta.persistence.criteria.From;
-import jakarta.persistence.criteria.Join;
-import jakarta.persistence.criteria.JoinType;
 import jakarta.persistence.criteria.Path;
 import jakarta.persistence.criteria.Predicate;
 import jakarta.persistence.criteria.Root;
@@ -20,7 +17,7 @@ import java.util.Locale;
 /**
  * A {@link Specification} driven by a {@link FilterGroup} tree, supporting
  * arbitrarily nested AND/OR groups and dot-notation paths across associations
- * (resolved with reused LEFT joins). When a filter walks through a collection
+ * (resolved with reused LEFT joins, see {@link EntityPaths}). When a filter walks through a collection
  * association, the query is marked {@code distinct} so joined rows are not
  * duplicated. All text matching is case-insensitive: the LIKE family always,
  * and EQUALS/NOT_EQUALS/IN/NOT_IN whenever the attribute is a String.
@@ -88,7 +85,7 @@ public class GenericSpecification<T> implements Specification<T> {
             throw new IllegalArgumentException("Filter condition is missing an operator: " + criteria);
         }
 
-        Path<?> path = resolvePath(root, criteria.field(), joinedCollection);
+        Path<?> path = EntityPaths.resolve(root, criteria.field(), joinedCollection);
         Class<?> javaType = path.getJavaType();
 
         return switch (criteria.operator()) {
@@ -178,33 +175,5 @@ public class GenericSpecification<T> implements Specification<T> {
                     criteria.operator() + " requires a 'value' for field '" + criteria.field() + "'");
         }
         return value;
-    }
-
-    /**
-     * Resolves a dot-notation property path. Every segment before the last is
-     * treated as an association and resolved with a LEFT join; joins already
-     * present on the {@code From} are reused so multiple conditions on the same
-     * association share one join.
-     */
-    private Path<?> resolvePath(Root<T> root, String field, boolean[] joinedCollection) {
-        String[] parts = field.split("\\.");
-        From<?, ?> from = root;
-        for (int i = 0; i < parts.length - 1; i++) {
-            Join<?, ?> join = getOrCreateJoin(from, parts[i]);
-            if (join.getAttribute().isCollection()) {
-                joinedCollection[0] = true;
-            }
-            from = join;
-        }
-        return from.get(parts[parts.length - 1]);
-    }
-
-    private Join<?, ?> getOrCreateJoin(From<?, ?> from, String attribute) {
-        for (Join<?, ?> join : from.getJoins()) {
-            if (join.getAttribute().getName().equals(attribute) && join.getJoinType() == JoinType.LEFT) {
-                return join;
-            }
-        }
-        return from.join(attribute, JoinType.LEFT);
     }
 }

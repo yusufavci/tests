@@ -9,6 +9,7 @@ import jakarta.persistence.Id;
 import jakarta.persistence.ManyToOne;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.time.LocalDate;
 
 @Entity
@@ -25,6 +26,8 @@ public class Book {
     private BigDecimal price;
 
     private LocalDate publishedDate;
+
+    private Instant createdAt;
 
     @Enumerated(EnumType.STRING)
     private Genre genre;
@@ -61,6 +64,14 @@ public class Book {
 
     public LocalDate getPublishedDate() {
         return publishedDate;
+    }
+
+    public Instant getCreatedAt() {
+        return createdAt;
+    }
+
+    public void setCreatedAt(Instant createdAt) {
+        this.createdAt = createdAt;
     }
 
     public Genre getGenre() {

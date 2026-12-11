@@ -18,6 +18,8 @@ A small, dependency-light toolkit for building dynamic queries with Spring Data 
   `BigDecimal`, …)
 - **Paging and ordering** via the `page`, `size` and `orderBy` query parameters
   (with a page-size cap)
+- **Time-bucketed statistics** — counts per group (e.g. per status) per year / month /
+  week / three-hour slot in a single query, honouring the same filters
 
 ## Requirements
 
@@ -50,6 +52,9 @@ GET query params  (filter, orderBy, page, size)
   model (`FilterExpressionParser`, `SortExpressionParser`, `QueryParseException`).
 - `com.example.specification.web` — the controller-facing `QueryRequest` DTO and the
   `QueryExceptionHandler` advice mapping bad queries to HTTP 400 problem details.
+- `com.example.specification.stats` — time-bucketed group counts (`BucketedCountQuery`,
+  `BucketPlan`, `Timeline`), built on the same filter model. See
+  [Time-bucketed statistics](#time-bucketed-statistics).
 
 ## Usage in a controller
 
@@ -160,6 +165,89 @@ composes with any other specification via the standard `Specification.and(...)` 
 `.or(...)` combinators. Groups nest recursively: any `FilterGroup` can contain both
 conditions and further groups, combined by that group's operator (`AND` is the default).
 
+## Time-bucketed statistics
+
+`BucketedCountQuery<T, K>` counts the rows of any entity per group key — typically a
+status enum — for several time ranges at once, with **one** query:
+
+```java
+BucketedCountQuery<Order, OrderStatus> query = BucketedCountQuery.of(
+        entityManager, Order.class,
+        "status", OrderStatus.class,   // group field and its type
+        "createdAt",                   // time field
+        clock.getZone());              // zone that defines "today", "this month", ...
+
+Timeline<OrderStatus> timeline = query.timeline(StatsView.MONTH, LocalDate.now(clock), filter);
+
+timeline.total();                                    // all rows in the view
+timeline.buckets().get(0).label();                   // "1"
+timeline.buckets().get(0).counts().of(OrderStatus.SHIPPED);
+```
+
+| View | Buckets | Labels |
+|---|---|---|
+| `ALL_TIME` | one per calendar year, from the earliest matching row to the current year | `"2024"`, `"2025"`, … |
+| `YEAR` | the 12 months of the current year | `"1"` … `"12"` |
+| `MONTH` | days 1-7, 8-14, 15-21, 22-28, 29-end of the current month | `"1"` … `"5"` (a 28-day February has 4) |
+| `TODAY` | three-hour slots of the current day | `"0"`, `"3"`, … `"21"` |
+
+All boundaries are calendar boundaries in the zone you pass, and every range is
+half-open (`from <= t < to`), so a row is never counted in two buckets. Use one
+fixed-zone `Clock` bean for both the zone and `LocalDate.now(clock)`.
+
+The `filter` is optional and is the same `FilterGroup` the search endpoints use, so a
+statistics endpoint accepts the same `filter` parameter as the list it summarises:
+
+```java
+@GetMapping("/orders/statistics")
+StatisticsResponse statistics(@RequestParam(defaultValue = "ALL_TIME") StatsView view,
+                              @ModelAttribute QueryRequest query) {
+    query.withFieldMappings(FIELDS);
+    return StatisticsResponse.from(orderStats.timeline(view, LocalDate.now(clock), query.toFilterGroup()));
+}
+```
+
+There are `Specification<T>` overloads of `timeline`, `count` and `earliest` for
+hand-written specifications. For custom ranges use `count(filter, List<TimeRange>)`
+directly; `BucketPlan.of(...)` gives the bucket ranges of a view without touching the
+database.
+
+### How the query is built
+
+```sql
+select o.status,
+       sum(case when o.created_at >= ? and o.created_at < ? then 1 else 0 end),  -- bucket 1
+       sum(case when o.created_at >= ? and o.created_at < ? then 1 else 0 end)   -- bucket 2 ...
+from orders o
+where o.created_at >= ? and o.created_at < ?                 -- overall range
+  and o.id in (select f.id from orders f ... where <filter>)  -- only when a filter is given
+group by o.status
+```
+
+- **The filter runs in an `IN` subquery.** Its joins never reach the aggregate query, and
+  `IN` has set semantics, so a filter may traverse collection associations
+  (`items.product.name like 'x'`): an entity that matches through several child rows is
+  still counted once. Whatever a specification sets on the outer query (`distinct`,
+  ordering) is undone.
+- **Filters must be pure predicates.** A specification that adds a fetch join is rejected
+  with an `IllegalArgumentException`. When a filter is used the entity needs a single
+  `@Id` attribute; `@IdClass` composite ids are rejected.
+- **Group and time fields may be nested** through to-one associations
+  (`customer.createdAt`, `customer.segment`); they are resolved with LEFT joins like any
+  other path. A path that crosses a collection is rejected, because it would multiply the
+  counted rows.
+- **Time attribute types:** `Instant`, `LocalDateTime`, `LocalDate`, `OffsetDateTime`,
+  `ZonedDateTime`, `java.util.Date`, `Timestamp`. Zone-less types are compared in the
+  configured zone.
+- **Enum keys are zero-filled:** every constant appears in every bucket. For other key
+  types only the values present in the overall range appear. A nullable group column
+  produces a `null` key — keep the column `NOT NULL`, or map the key with
+  `timeline.mapKeys(...)` before serialising to JSON.
+- `mapKeys` also converts an entity enum to a domain enum at an adapter boundary, so
+  JPA types do not have to leak into ports.
+- Index hint: a composite index on `(time column, group column)` lets the aggregate be
+  answered from the index.
+
 ## Operator semantics
 
 | Operator | Input | Notes |
@@ -197,5 +285,6 @@ mvn test
 ```
 
 The test suite runs against an in-memory H2 database and covers nested groups, joins,
-distinct collection joins, value conversion, paging, ordering, the filter grammar, and
-the full GET request flow (including 400 responses) through a MockMvc controller test.
+distinct collection joins, value conversion, paging, ordering, the filter grammar, the
+statistics buckets and queries, and the full GET request flow (including 400 responses)
+through a MockMvc controller test.
