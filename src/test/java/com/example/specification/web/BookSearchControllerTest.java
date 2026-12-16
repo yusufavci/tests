@@ -172,6 +172,18 @@ class BookSearchControllerTest {
     }
 
     @Test
+    void collectionFilterWithSortOnMappedNestedField() throws Exception {
+        mockMvc.perform(get("/books/search")
+                        .param("filter", "author.books.pages gt 100")
+                        .param("orderBy", "authorName desc, title"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(4))
+                .andExpect(jsonPath("$.content[0].title").value("Effective Java"))
+                .andExpect(jsonPath("$.content[1].title").value("The Hobbit"))
+                .andExpect(jsonPath("$.content[3].title").value("The Art of Computer Programming"));
+    }
+
+    @Test
     void statisticsBucketsCountsPerGenre() throws Exception {
         // The test clock is fixed at 2026-03-18 in Europe/Istanbul.
         mockMvc.perform(get("/books/statistics").param("view", "YEAR"))

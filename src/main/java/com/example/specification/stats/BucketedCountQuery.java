@@ -191,7 +191,10 @@ public final class BucketedCountQuery<T, K> {
 
         Subquery<I> matching = query.subquery(idType);
         Root<T> candidate = matching.from(entityType);
-        Predicate predicate = filter.toPredicate(candidate, query, cb);
+        // A generic filter joins straight onto the candidate; it needs no subquery of its own in here.
+        Predicate predicate = filter instanceof GenericSpecification<T> generic
+                ? generic.toJoinPredicate(candidate, cb)
+                : filter.toPredicate(candidate, query, cb);
         query.distinct(false);
         query.orderBy();
         if (!candidate.getFetches().isEmpty()) {

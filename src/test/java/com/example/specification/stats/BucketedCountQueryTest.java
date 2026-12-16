@@ -1,6 +1,7 @@
 package com.example.specification.stats;
 
 import com.example.specification.FilterGroup;
+import com.example.specification.GenericSpecification;
 import com.example.specification.domain.Author;
 import com.example.specification.domain.AuthorRepository;
 import com.example.specification.domain.Book;
@@ -140,6 +141,19 @@ class BucketedCountQueryTest {
         assertCounts(timeline.buckets().get(0), 1, 0, 0);
         assertCounts(timeline.buckets().get(2), 1, 2, 0);
         assertThat(timeline.total()).isEqualTo(4);
+    }
+
+    @Test
+    void collectionFilterComposedWithAnotherSpecification() {
+        Specification<Book> generic = GenericSpecification.of(
+                FilterExpressionParser.parse("author.books.pages gt 100"));
+        Specification<Book> fictionOnly = (root, query, cb) -> cb.equal(root.get("genre"), Genre.FICTION);
+
+        Timeline<Genre> timeline = booksByGenre(ISTANBUL)
+                .timeline(StatsView.ALL_TIME, TODAY, generic.and(fictionOnly));
+
+        assertThat(timeline.buckets()).extracting(BucketCounts::label).containsExactly("2026");
+        assertCounts(timeline.buckets().get(0), 0, 2, 0);
     }
 
     @Test

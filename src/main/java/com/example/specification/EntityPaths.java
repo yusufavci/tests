@@ -4,6 +4,9 @@ import jakarta.persistence.criteria.From;
 import jakarta.persistence.criteria.Join;
 import jakarta.persistence.criteria.JoinType;
 import jakarta.persistence.criteria.Path;
+import jakarta.persistence.metamodel.Attribute;
+import jakarta.persistence.metamodel.ManagedType;
+import jakarta.persistence.metamodel.SingularAttribute;
 
 /**
  * Resolves dot-notation property paths ({@code author.country}) against a
@@ -37,6 +40,33 @@ public final class EntityPaths {
             current = join;
         }
         return current.get(parts[parts.length - 1]);
+    }
+
+    /**
+     * Whether resolving the path would join a collection association, decided
+     * from the metamodel alone (no joins are created). Unknown segments answer
+     * {@code false}; {@link #resolve(From, String)} reports those.
+     */
+    public static boolean crossesCollection(ManagedType<?> type, String field) {
+        String[] parts = field.split("\\.");
+        ManagedType<?> current = type;
+        for (int i = 0; i < parts.length - 1; i++) {
+            Attribute<?, ?> attribute;
+            try {
+                attribute = current.getAttribute(parts[i]);
+            } catch (IllegalArgumentException unknownAttribute) {
+                return false;
+            }
+            if (attribute.isCollection()) {
+                return true;
+            }
+            if (!(attribute instanceof SingularAttribute<?, ?> singular
+                    && singular.getType() instanceof ManagedType<?> next)) {
+                return false;
+            }
+            current = next;
+        }
+        return false;
     }
 
     private static Join<?, ?> getOrCreateJoin(From<?, ?> from, String attribute) {

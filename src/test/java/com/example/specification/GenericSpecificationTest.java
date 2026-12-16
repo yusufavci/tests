@@ -85,8 +85,8 @@ class GenericSpecificationTest {
     }
 
     @Test
-    void collectionJoinReturnsDistinctRoots() {
-        // Tolkien has two FICTION books; without distinct he would appear twice.
+    void collectionFilterReturnsEachRootOnce() {
+        // Tolkien has two FICTION books; joined directly he would appear twice.
         Specification<Author> spec = SpecificationBuilder.<Author>and()
                 .eq("books.genre", Genre.FICTION)
                 .build();
@@ -259,6 +259,52 @@ class GenericSpecificationTest {
         assertThat(page.getContent())
                 .extracting(b -> b.getAuthor().getName())
                 .containsExactly("Donald Knuth", "Joshua Bloch");
+    }
+
+    @Test
+    void collectionFilterCombinesWithSortOnNestedField() {
+        // Each Tolkien book matches through two sibling rows (book -> author -> books),
+        // and the sort column lives on a joined table.
+        QueryRequest request = new QueryRequest();
+        request.setFilter("author.books.pages gt 100");
+        request.setOrderBy("author.name desc, title");
+
+        Page<Book> page = bookRepository.findAll(request.<Book>toSpecification(), request.toPageable());
+
+        assertThat(page.getTotalElements()).isEqualTo(4);
+        assertThat(page.getContent())
+                .extracting(Book::getTitle)
+                .containsExactly("Effective Java", "The Hobbit", "The Lord of the Rings",
+                        "The Art of Computer Programming");
+    }
+
+    @Test
+    void collectionFilterPagesAndCountsEachRootOnce() {
+        QueryRequest request = new QueryRequest();
+        request.setFilter("books.pages gt 100 or name like 'nobody'");
+        request.setOrderBy("country desc, name");
+        request.setSize(2);
+
+        Page<Author> page = authorRepository.findAll(request.<Author>toSpecification(), request.toPageable());
+
+        assertThat(page.getTotalElements()).isEqualTo(3);
+        assertThat(page.getContent())
+                .extracting(Author::getName)
+                .containsExactly("Donald Knuth", "Joshua Bloch");
+    }
+
+    @Test
+    void conditionsOnTheSameCollectionMustHoldForTheSameElement() {
+        // Tolkien has a FICTION book and a book over 1000 pages, but no book that is both
+        // over 1000 pages and under 400.
+        Specification<Author> sameBook = GenericSpecification.of(
+                FilterExpressionParser.parse("books.pages gt 1000 and books.genre eq FICTION"));
+        Specification<Author> noSuchBook = GenericSpecification.of(
+                FilterExpressionParser.parse("books.pages gt 1000 and books.pages lt 400"));
+
+        assertThat(authorRepository.findAll(sameBook)).extracting(Author::getName)
+                .containsExactly("J.R.R. Tolkien");
+        assertThat(authorRepository.findAll(noSuchBook)).isEmpty();
     }
 
     @Test
