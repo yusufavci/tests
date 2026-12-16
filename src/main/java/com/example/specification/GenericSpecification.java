@@ -8,6 +8,8 @@ import jakarta.persistence.criteria.Expression;
 import jakarta.persistence.criteria.Path;
 import jakarta.persistence.criteria.Predicate;
 import jakarta.persistence.criteria.Root;
+import jakarta.persistence.criteria.Subquery;
+import jakarta.persistence.metamodel.EntityType;
 import org.springframework.data.jpa.domain.Specification;
 
 import java.util.ArrayList;
@@ -17,10 +19,16 @@ import java.util.Locale;
 /**
  * A {@link Specification} driven by a {@link FilterGroup} tree, supporting
  * arbitrarily nested AND/OR groups and dot-notation paths across associations
- * (resolved with reused LEFT joins, see {@link EntityPaths}). When a filter walks through a collection
- * association, the query is marked {@code distinct} so joined rows are not
- * duplicated. All text matching is case-insensitive: the LIKE family always,
- * and EQUALS/NOT_EQUALS/IN/NOT_IN whenever the attribute is a String.
+ * (resolved with reused LEFT joins, see {@link EntityPaths}).
+ *
+ * <p>A filter that walks through a collection association would match an
+ * entity once per joined child row. Such a filter is therefore evaluated in a
+ * subquery and applied as {@code id IN (subquery)}: every entity is returned
+ * once, the outer query carries no joins and no {@code DISTINCT}, and sorting
+ * and paging work on any path. Filters over to-one paths join directly.</p>
+ *
+ * <p>All text matching is case-insensitive: the LIKE family always, and
+ * EQUALS/NOT_EQUALS/IN/NOT_IN whenever the attribute is a String.</p>
  */
 public class GenericSpecification<T> implements Specification<T> {
 
@@ -49,23 +57,68 @@ public class GenericSpecification<T> implements Specification<T> {
         if (filter == null || filter.isEmpty()) {
             return cb.conjunction();
         }
-        boolean[] joinedCollection = {false};
-        Predicate predicate = buildGroupPredicate(filter, root, cb, joinedCollection);
-        if (joinedCollection[0] && query != null) {
+        if (query != null && crossesCollection(filter, root.getModel())) {
+            Predicate matching = idInMatching(root, query, cb);
+            if (matching != null) {
+                return matching;
+            }
+            // No single id attribute to select: fall back to joining and de-duplicating.
             query.distinct(true);
         }
-        return predicate;
+        return toJoinPredicate(root, cb);
     }
 
-    private Predicate buildGroupPredicate(FilterGroup group, Root<T> root, CriteriaBuilder cb,
-                                          boolean[] joinedCollection) {
+    /**
+     * The filter as a predicate on the given root, with the association joins
+     * it needs added to that root. When the filter walks through a collection
+     * the root's rows are multiplied; use this only where that is harmless,
+     * such as inside an {@code IN} / {@code EXISTS} subquery.
+     */
+    public Predicate toJoinPredicate(Root<T> root, CriteriaBuilder cb) {
+        if (filter == null || filter.isEmpty()) {
+            return cb.conjunction();
+        }
+        return buildGroupPredicate(filter, root, cb);
+    }
+
+    /** {@code id IN (select id from T where <filter>)}, or null when T has no single id attribute. */
+    @SuppressWarnings("unchecked")
+    private <I> Predicate idInMatching(Root<T> root, CriteriaQuery<?> query, CriteriaBuilder cb) {
+        EntityType<T> entity = root.getModel();
+        if (!entity.hasSingleIdAttribute()) {
+            return null;
+        }
+        Class<I> idType = (Class<I>) entity.getIdType().getJavaType();
+        String idName = entity.getId(idType).getName();
+
+        Subquery<I> matching = query.subquery(idType);
+        Root<T> candidate = matching.from(entity);
+        matching.select(candidate.<I>get(idName)).where(buildGroupPredicate(filter, candidate, cb));
+        return cb.in(root.<I>get(idName)).value(matching);
+    }
+
+    private static boolean crossesCollection(FilterGroup group, EntityType<?> entity) {
+        for (FilterCriteria criteria : group.getConditions()) {
+            if (criteria.field() != null && EntityPaths.crossesCollection(entity, criteria.field())) {
+                return true;
+            }
+        }
+        for (FilterGroup nested : group.getGroups()) {
+            if (crossesCollection(nested, entity)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private Predicate buildGroupPredicate(FilterGroup group, Root<T> root, CriteriaBuilder cb) {
         List<Predicate> predicates = new ArrayList<>();
         for (FilterCriteria criteria : group.getConditions()) {
-            predicates.add(buildConditionPredicate(criteria, root, cb, joinedCollection));
+            predicates.add(buildConditionPredicate(criteria, root, cb));
         }
         for (FilterGroup nested : group.getGroups()) {
             if (!nested.isEmpty()) {
-                predicates.add(buildGroupPredicate(nested, root, cb, joinedCollection));
+                predicates.add(buildGroupPredicate(nested, root, cb));
             }
         }
         if (predicates.isEmpty()) {
@@ -77,7 +130,7 @@ public class GenericSpecification<T> implements Specification<T> {
 
     @SuppressWarnings({"unchecked", "rawtypes"})
     private Predicate buildConditionPredicate(FilterCriteria criteria, Root<T> root,
-                                              CriteriaBuilder cb, boolean[] joinedCollection) {
+                                              CriteriaBuilder cb) {
         if (criteria.field() == null || criteria.field().isBlank()) {
             throw new IllegalArgumentException("Filter condition is missing a field: " + criteria);
         }
@@ -85,7 +138,7 @@ public class GenericSpecification<T> implements Specification<T> {
             throw new IllegalArgumentException("Filter condition is missing an operator: " + criteria);
         }
 
-        Path<?> path = EntityPaths.resolve(root, criteria.field(), joinedCollection);
+        Path<?> path = EntityPaths.resolve(root, criteria.field());
         Class<?> javaType = path.getJavaType();
 
         return switch (criteria.operator()) {

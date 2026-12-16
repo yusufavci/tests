@@ -11,8 +11,8 @@ A small, dependency-light toolkit for building dynamic queries with Spring Data 
   `LESS_THAN`, `LESS_THAN_OR_EQUAL`, `LIKE`, `IN`, `NOT_IN`, `IS_NULL`,
   `IS_NOT_NULL`, `BETWEEN`
 - **Nested property paths** with dot notation (`author.address.city`) — associations are
-  resolved with reused LEFT joins, and queries through collection associations are
-  automatically made `distinct`
+  resolved with reused LEFT joins; a filter through a collection association runs in an
+  `id IN (subquery)`, so every entity is returned once and sorting works on any path
 - **Automatic value conversion** — string/number values from the query string are
   converted to the entity attribute's type (enums, dates, UUIDs, numbers, booleans,
   `BigDecimal`, …)
@@ -272,6 +272,15 @@ Invalid input (unknown field, wrong value count, unconvertible value) fails fast
   `password`-like columns), validate `FilterGroup` field names before building the
   specification.
 - Sorting on nested paths (`author.name`) is supported by Spring Data's `Sort` directly.
+- A filter that crosses a collection (`books.genre eq FICTION` on `Author`) is not joined
+  into the main query. It becomes `where id in (select id ... join ... where <filter>)`,
+  so the result has no duplicates and needs no `DISTINCT` — which is what lets it combine
+  with `orderBy` on a joined column (`SELECT DISTINCT` would fail there with "ORDER BY
+  expressions must appear in select list") and keeps page counts exact. Conditions on the
+  same collection still have to hold for the same element. Filters over to-one paths are
+  joined directly. Entities with an `@IdClass` composite id fall back to join + `DISTINCT`.
+  Sorting *by* a collection attribute (`orderBy=books.title`) is a different matter: Spring
+  Data joins the collection for the sort, so a parent appears once per child.
 - Default text matching (LIKE family, and equality/membership on String attributes) is
   case-insensitive via `LOWER(column)`; on large tables consider a function-based index
   on `LOWER(column)` for the frequently filtered text columns. The `cs` variants compare
@@ -285,6 +294,6 @@ mvn test
 ```
 
 The test suite runs against an in-memory H2 database and covers nested groups, joins,
-distinct collection joins, value conversion, paging, ordering, the filter grammar, the
+collection filters, value conversion, paging, ordering, the filter grammar, the
 statistics buckets and queries, and the full GET request flow (including 400 responses)
 through a MockMvc controller test.
